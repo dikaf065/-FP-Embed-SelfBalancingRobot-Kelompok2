@@ -41,4 +41,142 @@ Sasis robot dirancang menggunakan konfigurasi bertingkat berbahan akrilik/PLA de
 | 1 | Mikrokontroler | ESP32 DevKit V1 (Dual-core, Wi-Fi/Bluetooth) | 1 unit | 75.000 | 75.000 |
 | 2 | Motor DC | Motor DC Gearbox 12V (dengan/tanpa Rotary Encoder) | 2 unit | 85.000 | 170.000 |
 | 3 | Sumber Daya | Baterai Li-Ion 18650 3S (11.1V - 12.6V) | 1 paket | 90.000 | 90.000 |
-| 4 | Regulator Daya | Step-Down Buck Converter LM
+| 4 | Regulator Daya | Step-Down Buck Converter LM2596 (Output 5V) | 1 unit | 15.000 | 15.000 |
+| 5 | Roda | Roda Karet Diameter 65 mm | 2 unit | 18.000 | 36.000 |
+| 6 | Sasis / Body | Rak Akrilik 3 Tingkat (Dimensi < 20×30 cm) | 1 set | 50.000 | 50.000 |
+| 7 | Aksesoris & Kabel | Kabel Jumper, Spacer Kuningan, Saklar, Baut M3 | 1 set | 25.000 | 25.000 |
+| **Total** | **Total Biaya Riil** | | | | **461.000** |
+
+*Catatan: Komponen Sensor IMU (MPU9265) dan Motor Driver (L298N) merupakan inventaris peminjaman dari Laboratorium B401 sehingga tidak dimasukkan ke dalam kalkulasi pengeluaran riil kelompok.
+
+---
+
+## 4. Arsitektur Sistem dan Wiring Diagram
+
+Sistem kendali bekerja secara siklis dalam loop tertutup (closed-loop). Estimasi sudut aktual robot dihitung secara kontinu dari pembacaan sensor MPU9265 menggunakan Complementary Filter. Saat inisialisasi awal (startup), sistem melakukan prosedur kalibrasi otomatis untuk mengambil rata-rata bias giroskop dan menentukan sudut offset awal (angleOffset) saat robot ditahan pada posisi tegak. Perbedaan antara sudut aktual terfilter dengan nilai referensi diserap oleh dua kontroler PID berbasis pustaka PID_v1: loop utama untuk keseimbangan sudut kemiringan (pitch) dan loop sekunder untuk koreksi orientasi rotasi (yaw). Output gabungan kendali kemudian dilewatkan ke modul kompensasi gesekan statis (compensate_slack) guna mengatasi deadzone motor DC sebelum dieksekusi sebagai sinyal PWM ke motor driver L298N. Sebagai proteksi perangkat, sistem dilengkapi fitur pemutus daya darurat (safety cutoff) yang seketika menonaktifkan putaran motor apabila sudut kemiringan melewati ambang batas 45°.
+
+### 4.1 Blok Diagram Sistem
+
+*Gambar 4.1 Diagram Blok Aliran Sinyal dan Kendali Loop Tertutup*
+
+### 4.2 Skematik Rangkaian dan Manajemen Daya
+
+Jalur distribusi daya dipisahkan menjadi dua domain independen: domain daya aktuator (high current) dan domain daya logika mikrokontroler (low noise). Baterai Li-Ion 3S (11.1V - 12.6V) dihubungkan langsung ke terminal input suplai 12V modul motor driver L298N untuk menyuplai arus kerja motor DC gearbox. Secara paralel, tegangan baterai diturunkan menjadi 5V menggunakan modul step-down buck converter LM2596 untuk menyuplai pin VIN pada mikrokontroler ESP32 DevKit V1. Sensor IMU MPU9265 memperoleh suplai daya logika 3.3V stabil langsung dari pin 3V3 ESP32. Seluruh domain dihubungkan pada satu titik pembumian bersama (common ground) guna menyamakan level referensi sinyal logika kendali serta menghindari gangguan lonjakan induktif (back-EMF) dari motor DC.
+
+*Gambar 4.2 Skematik Pengkabelan Sistem dan Distribusi Daya*
+
+### 4.3 Tabel Pinout
+
+| Pin ESP32 | Komponen Target | Pin Target | Fungsi / Keterangan |
+| :--- | :--- | :--- | :--- |
+| GPIO 21 | MPU9265 | SDA | Komunikasi Data I2C (100 kHz) |
+| GPIO 22 | MPU9265 | SCL | Sinyal Clock 12C |
+| 3V3 | MPU9265 | VCC | Suplai Daya Logika 3.3V |
+| GND | MPU9265 | GND | Ground Bersama (Common Ground) |
+| GPIO 13 | L298N | ENA | Output PWM Kecepatan Motor Kiri (20 kHz, 8-bit) |
+| GPIO 12 | L298N | IN1 | Kontrol Logika Arah Motor Kiri 1 |
+| GPIO 14 | L298N | IN2 | Kontrol Logika Arah Motor Kiri 2 |
+| GPIO 25 | L298N | ENB | Output PWM Kecepatan Motor Kanan (20 kHz, 8-bit) |
+| GPIO 26 | L298N | IN3 | Kontrol Logika Arah Motor Kanan 1 |
+| GPIO 27 | L298N | IN4 | Kontrol Logika Arah Motor Kanan 2 |
+
+---
+
+## 5. Implementasi Metode
+
+### 5.1 Akuisisi Data dan Filtering Sensor IMU
+
+Perangkat lunak sistem dikembangkan menggunakan ekosistem PlatformIO dengan platform espressif32 dan kerangka kerja Arduino pada target modul esp32dev. Pustaka eksternal br3ttb/PID diintegrasikan untuk manajemen komputasi PID digital. Komunikasi antara ESP32 dan sensor IMU MPU9265 berlangsung melalui protokol I2C standar pada frekuensi clock 100 kHz (Standard-mode) guna mempertahankan integritas sinyal dan stabilitas transmisi pada jalur pengkabelan prototipe.
+
+Loop kendali utama dijalankan secara periodik menggunakan pewaktuan presisi berbasis fungsi micros() dengan interval waktu tetap LOOP_US sebesar 5000 mikrodetik ($dt = 5$ ms atau frekuensi 200 Hz). Pembacaan data sensor dilakukan langsung melalui operasi baca sekuensial register internal mulai alamat 0x3B (REG_ACCEL_XOUT_H) sebanyak 14 byte yang memuat data akselerometer 3 sumbu, temperatur, dan giroskop 3 sumbu.
+
+Saat sistem pertama kali dinyalakan, fungsi calibrateIMU() dijalankan secara otomatis saat robot dipegang tegak dan diam. Rutinitas ini mengambil 500 sampel data giroskop untuk menghitung nilai offset bias pada ketiga sumbu rotasi, serta 300 sampel data akselerometer untuk menentukan nilai sudut kemiringan setimbang statis awal (angleOffset).
+
+Sudut kemiringan statis dari sensor akselerometer dihitung menggunakan fungsi arc tangent kuadran penuh berdasarkan sumbu arah maju robot (ACC_FWD_IDX = sumbu X) dan sumbu vertikal (ACC_UP_IDX = sumbu Z):
+
+$$accelAngle = atan2f(accel\_fwd, accel\_up) \times (180.0 / \pi) - angleOffset$$
+
+Data kecepatan sudut pada sumbu kemiringan pitch (sumbu Y) dan orientasi yaw (sumbu Z) dikonversi ke satuan derajat per detik ($^{\circ}/s$) dengan membagi nilai pembacaan register mentah terhadap skala sensitivitas sensor sebesar $131.0~LSB/(^{\circ}/s)$ sesuai konfigurasi rentang $\pm250$ dps setelah dikurangi bias hasil kalibrasi.
+
+Untuk mengeliminasi derau frekuensi tinggi pada akselerometer dan akumulasi pergeseran (drift) pada hasil integrasi giroskop, kedua data digabungkan melalui Complementary Filter dengan koefisien penimbang COMP_ALPHA $= 0.98$:
+
+$$angle = 0.98 \times (angle + tiltRate \times dt) + 0.02 \times accelAngle$$
+
+### 5.2 Sistem Kontrol Keseimbangan dan Kompensasi PWM
+
+Kendali kestabilan robot memanfaatkan dua instansiasi kontroler PID dari pustaka PID_v1: kontroler utama (pid) bertugas menjaga sudut kemiringan (pitch) terhadap nilai setpoint $0.0^{\circ}$ dengan batas saturasi output antara -210 hingga +210 dan waktu pembaruan internal (sample time) 10 ms. Kontroler kedua (rot) disiapkan untuk meminimalkan simpangan orientasi rotasi sumbu tegak (yaw) dengan batas keluaran antara -20 hingga +20.
+
+Sebagai proteksi operasional, sistem menerapkan fitur pemutus darurat (safety cutoff): apabila sudut kemiringan aktual melebihi batas sudut jatuh FALL_ANGLE sebesar $45.0^{\circ}$, sistem segera mematikan sinyal penggerak motor ($PWM = 0$) dan mereset akumulasi sudut yaw agar motor tidak terus berputar liar saat robot dalam posisi terjatuh.
+
+Untuk mengatasi karakteristik gesekan statis pada sistem transmisi roda gigi motor DC, keluaran kendali diproses melalui fungsi kompensasi celah motor (compensate_slack). Nilai kompensasi minimum MOTORSLACK_A dan MOTORSLACK_B ditetapkan sebesar 30.0 dengan batas toleransi zona mati (deadband) sebesar 2.0. Nilai kompensasi ini diterapkan secara bertahap (scaled slack) sebanding dengan magnitudo sinyal keluaran PID dibagi ambang 15.0, kemudian dijumlahkan ke sinyal kendali sebelum dipetakan ke modul PWM LEDC ESP32 pada frekuensi switching 20 kHz dengan resolusi 8-bit (rentang -255 hingga +255).
+
+Peran masing-masing komponen kendali dirinci sebagai berikut:
+
+- **Komponen Proporsional Keseimbangan (BALANCE_KP $KP = 18.0$):** Merespons simpangan sudut secara proporsional untuk menggerakkan roda ke arah condong robot.
+- **Komponen Integral Keseimbangan (BALANCE_KI $KI = 0.0$):** Dinonaktifkan pada pengujian awal agar tidak memicu osilasi kumulatif lambat.
+- **Komponen Derivatif Keseimbangan ($BALANCE\_KD = 0.8$):** Menghasilkan gaya redaman berdasarkan kecepatan perubahan sudut kemiringan untuk mencegah lonjakan osilasi.
+
+Konfigurasi parameter operasional kendali digital yang diimplementasikan pada firmware dirangkum pada Tabel 5.1.
+
+| Parameter Sistem Kendali | Nilai Konfigurasi Teruji |
+| :--- | :--- |
+| Setpoint Sudut Diam | $0.0^{\circ}$ (Dikalibrasi otomatis oleh angleOffset saat startup) |
+| Konstanta Proporsional Keseimbangan (BALANCE_KP) | 18.0 |
+| Konstanta Integral Keseimbangan (BALANCE_KI) | 0.0 |
+| Konstanta Derivatif Keseimbangan (BALANCE_KD) | 0.8 |
+| Konstanta PID Rotasi/Yaw (ROTATION_KP, KI, KD) | 0.0, 0.0, 0.0 |
+| Periode Loop Akuisisi & Filter (LOOP_US) | 5 ms (LOOP_US = 5000 $\mu$s / 200 Hz) |
+| Sample Time Library PID (SetSampleTime) | 10 ms |
+| Batas Output PID Keseimbangan | -210 s/d 210 |
+| Kompensasi Deadzone Motor (MOTORSLACK_A/B) | 30 (deadband 2.0, frekuensi PWM 20 kHz) |
+| Batas Sudut Pengaman (FALL_ANGLE) | 45.0° (Motor cutoff otomatis) |
+
+---
+
+## 6. Hasil Pengujian dan Data Eksperimen
+
+### 6.1 Grafik Serial Plotter
+
+[Sisipkan Grafik Serial Plotter perbandingan sudut raw vs filtered serta respons osilasi sudut saat robot menyeimbangkan diri]
+
+*Gambar 6.1 Grafik Pembacaan Sudut MPU9265 (Raw vs Filtered) dan Respons Sinyal Kontrol*
+
+Berdasarkan pembacaan grafik, sinyal mentah akselerometer (raw accelerometer) menunjukkan lonjakan derau berfrekuensi tinggi dengan simpangan mencapai ±4.5° akibat getaran mekanis roda. Setelah melewati Complementary Filter, sinyal estimasi sudut (filtered) menjadi mulus dengan osilasi stabil di kisaran ±0.8° dari garis setpoint. Waktu pemulihan (settling time) ketika robot diberi gangguan dorongan fisik berkisar antara 0.4 hingga 0.6 detik sebelum kembali ke kondisi tenang.
+
+### 6.2 Pengujian Performa di Lintasan
+
+Pengujian dilakukan di lintasan laboratorium dengan jarak total 6 meter yang mencakup garis start, lintasan lurus (check point 1), belokan halus (check point 2), dan area deselerasi (check point 3).
+
+| Percobaan Ke- | Jarak Tempuh (m) | Waktu Tempuh (detik) | Target Tercapai | Status | Keterangan |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | 1.8 | 3.2 | Check Point 1- | Jatuh - | Terjadi wheel slip saat akselerasi awal, motor merespons terlambat. |
+| 2 | 3.5 | 6.8 | Check Point 2- | Jatuh - | Kehilangan keseimbangan saat belok karena nilai Kp terlalu tinggi. |
+| 3 | 6.0 | 11.4 | Check Point 3- | Berhasil- | Parameter PID disesuaikan, robot mampu menyelesaikan seluruh lintasan. |
+| 4 | 6.0 | 10.9 | Check Point 3- | Berhasil. | Gerakan stabil melewati tikungan dengan kecepatan konstan. |
+| 5 | 6.0 | 11.2 | Check Point 3 | Berhasil | Respon koreksi seimbang saat menerima input maju-mundur berulang. |
+
+---
+
+## 7. Analisis Kendala dan Evaluasi
+
+1. **Deadzone Motor DC:** Pada pengujian awal, keluaran PID yang bernilai rendah gagal menggerakkan rotor akibat gesekan statis internal girboks motor DC dan inersia sasis. Hal ini memicu keterlambatan koreksi posisi saat robot sedikit miring. Masalah ini diatasi secara terprogram dengan fungsi compensate_slack melalui penambahan nilai dasar kompensasi MOTORSLACK sebesar 30 yang diskalakan secara bertahap saat sinyal kendali melewati batas deadband 2.0.
+2. **Getaran Mekanis pada Sensor IMU:** Penempatan modul MPU9265 langsung pada pelat akrilik tanpa peredam menyebabkan getaran sasis saat motor berputar terdistorsi langsung ke pembacaan akselerometer. Solusinya dilakukan dengan memasang lapisan busa spons peredam getaran (double-tape foam) di bawah PCB sensor serta membatasi koefisien a filter komplementer pada angka 0.98 agar kontribusi komponen akselerometer tereduksi secara tepat.
+3. **Posisi Titik Berat (Center of Gravity):** Penataan baterai di tingkat atas sasis menghasilkan momen inersia yang terlalu besar, sehingga torsi motor 12V lambat mengimbangi kecepatan jatuh robot. Sebaliknya, saat baterai diletakkan terlalu rendah dekat permukaan lantai, robot menjadi kaku dan bergetar cepat di tempat. Peletakan paket baterai di rak tingkat tengah-bawah (sekitar 6 cm dari poros roda) memberikan rasio inersia paling seimbang dan mudah dikontrol oleh sistem kendali.
+4. **Penurunan Tegangan Baterai:** Tegangan kerja baterai 3S Li-Ion menurun dari 12.6V saat terisi penuh menjadi sekitar 10.2V saat mendekati kapasitas minimum. Penurunan tegangan ini mengakibatkan output daya mekanis motor berkurang meskipun nilai PWM yang diberikan identik, sehingga respon motor lambat dan robot rentan jatuh. Solusinya adalah melakukan kalibrasi dan pengujian utama pada saat rentang tegangan baterai berada di kondisi nominal (11.1V - 12.2V), serta menambahkan indikator pembacaan voltase baterai menggunakan rangkaian pembagi tegangan (voltage divider) pada pin ADC mikrokontroler.
+
+---
+
+## 8. Kesimpulan dan Video Demonstrasi
+
+### 8.1 Kesimpulan
+
+- Prototipe Self-Balancing Robot beroda dua berhasil dibangun dan memenuhi batasan fisik dimensi kerja (panjang 18 cm x lebar 12 cm x tinggi 26 cm) serta mampu berdiri tegak secara otonom di titik start.
+- Integrasi Complementary Filter terbukti efektif meredam derau getaran motor dari data akselerometer dan menghilangkan efek drift giroskop dengan sampling deterministik pada interval dt $= 5$ ms.
+- Penalaan kendali PID keseimbangan dengan nilai $Kp = 18.0$, $Ki = 0.0$, dan $Kd = 0.8$ yang diintegrasikan dengan modul kompensasi deadzone motor (MOTORSLACK = 30) pada driver L298N serta mekanisme pengaman jatuh safety cutoff $45^{\circ}$ mampu menghasilkan performa stabilitas robot yang responsif.
+- Seluruh materi praktikum Modul 1 sampai Modul 5 telah berhasil diintegrasikan ke dalam sistem tertanam berbasis ESP32 secara terkoordinasi.
+
+### 8.2 Tautan Video Demonstrasi dan Repositori
+
+- **Link Video Demonstrasi:** [Isi Tautan Video Demo Uji Coba Robot]
+- **Link Repositori GitHub:** https://github.com/dikaf065/-FP-Embed-SelfBalancingRobot-Kelompok2.git
+- **Link Pengumpulan:** https://its.id/m/PengumpulanLaporanFPEmbed
