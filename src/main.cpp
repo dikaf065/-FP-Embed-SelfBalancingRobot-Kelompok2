@@ -3,239 +3,257 @@
 #include <I2Cdev.h>
 #include <MPU6050.h>
 #include <PID_v1.h>
+#include <math.h>
 
-#define DEBUGGING  // Hapus tanda // di depan define ini jika tidak ingin data di Serial Monitor
+#define DEBUGGING
 
 // ====================== PIN DRIVER L298N ======================
-#define MOTOR_A_PWM 13  // ENA
+#define MOTOR_A_PWM 13  // ENA (PWM kiri)
 #define MOTOR_A_IN1 12  // IN1
 #define MOTOR_A_IN2 14  // IN2
 #define MOTOR_B_IN3 26  // IN3
 #define MOTOR_B_IN4 27  // IN4
-#define MOTOR_B_PWM 25  // ENB
+#define MOTOR_B_PWM 25  // ENB (PWM kanan)
+#define PIN_LED      2
 
-// ====================== KONFIGURASI ORIENTASI IMU ======================
-// Index sumbu: 0 = X, 1 = Y, 2 = Z
-//
-// Default di bawah ini untuk kasus: PCB MPU6050 TERPASANG DATAR (sumbu Z menghadap atas),
-// robot jatuh maju/mundur dengan berputar di SUMBU Y.
-//
-// Jika pemasanganmu beda, cukup ubah 8 baris ini (lihat langkah menentukan sumbu di penjelasan).
-#define ACC_UP_IDX      2    // sumbu accel yang menunjuk "atas" saat robot tegak (nilai ~ +/-16384)
-#define ACC_UP_SIGN     1    // 1 atau -1 (ikuti tanda nilai accel saat robot tegak)
-#define ACC_FWD_IDX     0    // sumbu accel searah robot jatuh (maju/mundur)
-#define ACC_FWD_SIGN   -1    // 1 atau -1
-#define GYRO_TILT_IDX   1    // sumbu gyro tempat robot berputar saat jatuh (Y)
-#define GYRO_TILT_SIGN  1    // 1 atau -1
-#define GYRO_YAW_IDX    2    // sumbu gyro vertikal (untuk belok/yaw)
-#define GYRO_YAW_SIGN   1    // 1 atau -1
+// ====================== ORIENTASI IMU (0=X, 1=Y, 2=Z) ======================
+#define ACC_UP_IDX      2
+#define ACC_UP_SIGN     1
+#define ACC_FWD_IDX     1
+#define ACC_FWD_SIGN    1
+#define GYRO_TILT_IDX   0
+#define GYRO_TILT_SIGN  1
 
-// Jika robot mendorong roda ke arah yang SALAH (menjauh dari arah jatuh), ubah 1 <-> -1
+// Balik tanda (1 <-> -1) jika robot miring ke depan tapi roda malah mundur
 #define INPUT_SIGN     -1
 
-// ====================== PID ======================
-// Konstanta PID awal (wajib tuning ulang sesuai berat robotmu)
-#define BALANCE_KP 20.0
-#define BALANCE_KI 80.0
-#define BALANCE_KD 1.2
+// ====================== PARAMETER TUNING AWAL ======================
+double BALANCE_KP = 24.0;
+double BALANCE_KI = 10.0;       // sedikit KI untuk membantu menahan beban depan
+double BALANCE_KD = 1.1;
 
-#define ROTATION_KP 10.0
-#define ROTATION_KI 0.0
-#define ROTATION_KD 0.5
+// Penguat ekstra saat robot jatuh ke arah depan (1.0 = normal, 1.2..1.6 = lebih kuat ke depan)
+// Ubah tanda (1 <-> -1) di FWD_DIR_SIGN jika arah "depan" di pidInput ternyata negatif
+#define FWD_DIR_SIGN    1.0
+double FWD_BOOST_GAIN = 1.30;
 
-// Batas PWM & kompensasi deadzone motor kuning
-#define BALANCE_PID_MIN -255
-#define BALANCE_PID_MAX 255
-float MOTORSLACK_A = 35;  // PWM minimal saat motor kiri mulai berputar
-float MOTORSLACK_B = 35;  // PWM minimal saat motor kanan mulai berputar
+double angleOffset = 0.0;
+float  MOTORSLACK_A = 45.0f;
+float  MOTORSLACK_B = 45.0f;
+float  SLACK_DEADBAND = 1.5f;
 
-// ====================== FILTER ======================
-#define LOOP_US        5000     // periode loop 5 ms (200 Hz)
-#define COMP_ALPHA     0.98f    // bobot gyro pada complementary filter
-#define GYRO_LSB       131.0f   // sensitivitas gyro +/-250 dps
-#define FALL_ANGLE     45.0f    // motor mati jika miring lebih dari ini
+// ====================== FILTER & SAFETY ======================
+#define LOOP_US        5000     // 5 ms = 200 Hz
+#define COMP_ALPHA     0.97f
+#define GYRO_LSB       131.0f   // +/-250 dps
+#define FALL_ANGLE     42.0f
+#define PID_OUT_LIMIT  255.0
+#define PWM_MAX_OUT    255
 
 MPU6050 mpu;
 int16_t raw[6];                 // ax, ay, az, gx, gy, gz
-float gyroBias[3] = {0, 0, 0};  // bias gyro per sumbu (satuan raw)
-float angle = 0;                // sudut miring hasil filter (derajat)
-float angleOffset = 0;          // sudut saat robot tegak seimbang (hasil kalibrasi)
-float yaw = 0;                  // sudut yaw hasil integrasi gyro
+float gyroBias[3] = {0, 0, 0};
+float angle = 0.0f;
+float tiltDeg = 0.0f;
 unsigned long lastUs = 0;
+
+bool imuReady = false;
+bool runEnabled = true;
 bool fallen = false;
+bool firstSample = true;
 
-double input, out, setpoint = 0;
-double yinput, yout, ysetpoint = 0;
-int MotorAspeed, MotorBspeed;
+double pidInput = 0.0, pidOutput = 0.0, pidSetpoint = 0.0;
+int motorSpeedA = 0, motorSpeedB = 0;
 
-PID pid(&input, &out, &setpoint, BALANCE_KP, BALANCE_KI, BALANCE_KD, DIRECT);
-PID rot(&yinput, &yout, &ysetpoint, ROTATION_KP, ROTATION_KI, ROTATION_KD, DIRECT);
+PID balancePid(&pidInput, &pidOutput, &pidSetpoint, BALANCE_KP, BALANCE_KI, BALANCE_KD, DIRECT);
 
-void init_imu();
-void init_mot();
 void readIMU();
 float accelAngle();
 void calibrateIMU();
-double compensate_slack(double yOutput, double Output, bool isMotorA);
+double applyForwardBoost(double inVal, double outVal);
+int applySlack(double cmd, float slack);
 void motorspeed(int speedA, int speedB);
+void handleSerial();
 
 void setup() {
   Serial.begin(115200);
-  Wire.begin(21, 22);
-  Wire.setClock(400000);  // Fast I2C 400 kHz
+  delay(300);
 
-  init_mot();
-  init_imu();
-  calibrateIMU();
-
-  pid.SetMode(AUTOMATIC);
-  pid.SetOutputLimits(-210, 210);
-  pid.SetSampleTime(5);
-
-  rot.SetMode(AUTOMATIC);
-  rot.SetOutputLimits(-20, 20);
-  rot.SetSampleTime(5);
-
-  lastUs = micros();
-}
-
-void loop() {
-  unsigned long now = micros();
-  if (now - lastUs < LOOP_US) return;
-  float dt = (now - lastUs) / 1000000.0f;
-  lastUs = now;
-
-  readIMU();
-
-  // --- Sudut kemiringan (complementary filter) ---
-  float tiltRate = GYRO_TILT_SIGN * (raw[3 + GYRO_TILT_IDX] - gyroBias[GYRO_TILT_IDX]) / GYRO_LSB;
-  float yawRate  = GYRO_YAW_SIGN  * (raw[3 + GYRO_YAW_IDX]  - gyroBias[GYRO_YAW_IDX])  / GYRO_LSB;
-
-  angle = COMP_ALPHA * (angle + tiltRate * dt) + (1.0f - COMP_ALPHA) * accelAngle();
-  yaw  += yawRate * dt;
-
-  input  = INPUT_SIGN * (angle - angleOffset);
-  yinput = yaw;
-
-  // --- Safety cutoff ---
-  if (fabs(angle - angleOffset) > FALL_ANGLE) {
-    if (!fallen) {                 // reset PID (hapus akumulasi integral) saat jatuh
-      pid.SetMode(MANUAL);
-      rot.SetMode(MANUAL);
-      fallen = true;
-    }
-    out = 0; yout = 0; yaw = 0;
-    MotorAspeed = 0; MotorBspeed = 0;
-    motorspeed(0, 0);
-  } else {
-    if (fallen) {                  // robot sudah berdiri kembali
-      pid.SetMode(AUTOMATIC);
-      rot.SetMode(AUTOMATIC);
-      fallen = false;
-    }
-    pid.Compute();
-    rot.Compute();
-    MotorAspeed = compensate_slack(yout, out, true);
-    MotorBspeed = compensate_slack(yout, out, false);
-    motorspeed(MotorAspeed, MotorBspeed);
-  }
-
-#ifdef DEBUGGING
-  static unsigned long lastPrint = 0;
-  if (millis() - lastPrint > 50) {
-    lastPrint = millis();
-    Serial.print("Angle: "); Serial.print(angle - angleOffset);
-    Serial.print("\tPID Out: "); Serial.print(out);
-    Serial.print("\tMotA: "); Serial.print(MotorAspeed);
-    Serial.print("\tMotB: "); Serial.println(MotorBspeed);
-  }
-#endif
-}
-
-// ====================== IMU ======================
-void init_imu() {
-  mpu.initialize();
-
-  uint8_t whoami = 0;
-  I2Cdev::readByte(0x68, 0x75, &whoami);  // register WHO_AM_I
-  Serial.print("WHO_AM_I: 0x");
-  Serial.println(whoami, HEX);
-
-  if (whoami != 0x68 && whoami != 0x70 && whoami != 0x71 && whoami != 0x73) {
-    Serial.println("IMU tidak dikenali! Cek wiring SDA/SCL, VCC, GND.");
-    while (1) delay(1000);
-  }
-
-  mpu.setFullScaleGyroRange(0);   // +/-250 dps
-  mpu.setFullScaleAccelRange(0);  // +/-2 g
-  mpu.setDLPFMode(3);             // low-pass gyro ~42 Hz
-  Serial.println("IMU siap!");
-}
-
-void readIMU() {
-  mpu.getMotion6(&raw[0], &raw[1], &raw[2], &raw[3], &raw[4], &raw[5]);
-}
-
-// Sudut kemiringan dari accelerometer (derajat), berdasarkan konfigurasi orientasi
-float accelAngle() {
-  float up  = ACC_UP_SIGN  * (float)raw[ACC_UP_IDX];
-  float fwd = ACC_FWD_SIGN * (float)raw[ACC_FWD_IDX];
-  return atan2f(fwd, up) * 180.0f / PI;
-}
-
-// Kalibrasi: (1) bias gyro saat diam, (2) titik tegak/seimbang
-void calibrateIMU() {
-  Serial.println("Pegang robot TEGAK di titik seimbang & DIAM selama kalibrasi...");
-  delay(3000);
-
-  // 1) Bias gyro (rata-rata saat diam)
-  const int N = 500;
-  long sum[3] = {0, 0, 0};
-  for (int i = 0; i < N; i++) {
-    readIMU();
-    sum[0] += raw[3]; sum[1] += raw[4]; sum[2] += raw[5];
-    delay(3);
-  }
-  for (int i = 0; i < 3; i++) gyroBias[i] = (float)sum[i] / N;
-
-  // 2) Titik tegak: rata-rata sudut accel saat robot dipegang tegak
-  float accSum = 0;
-  const int M = 300;
-  for (int i = 0; i < M; i++) {
-    readIMU();
-    accSum += accelAngle();
-    delay(3);
-  }
-  angleOffset = accSum / M;
-  angle = angleOffset;
-  yaw = 0;
-
-  Serial.print("Kalibrasi selesai. Offset sudut tegak: ");
-  Serial.println(angleOffset);
-}
-
-// ====================== MOTOR ======================
-void init_mot() {
   pinMode(MOTOR_A_PWM, OUTPUT);
   pinMode(MOTOR_A_IN1, OUTPUT);
   pinMode(MOTOR_A_IN2, OUTPUT);
   pinMode(MOTOR_B_IN3, OUTPUT);
   pinMode(MOTOR_B_IN4, OUTPUT);
   pinMode(MOTOR_B_PWM, OUTPUT);
+  pinMode(PIN_LED, OUTPUT);
   motorspeed(0, 0);
+
+  Wire.begin(21, 22);
+  Wire.setClock(400000);
+
+  mpu.initialize();
+  delay(50);
+
+  uint8_t whoami = 0;
+  I2Cdev::readByte(0x68, 0x75, &whoami);
+  Serial.print("WHO_AM_I: 0x");
+  Serial.println(whoami, HEX);
+
+  if (whoami != 0x68 && whoami != 0x70 && whoami != 0x71 && whoami != 0x73 && whoami != 0x74) {
+    Serial.println("Peringatan: WHO_AM_I tidak biasa, tetap lanjut...");
+  }
+
+  mpu.setFullScaleGyroRange(0);   // +/-250 dps
+  mpu.setFullScaleAccelRange(0);  // +/-2 g
+  mpu.setDLPFMode(3);             // low-pass ~42 Hz
+  imuReady = true;
+
+  balancePid.SetMode(AUTOMATIC);
+  balancePid.SetOutputLimits(-PID_OUT_LIMIT, PID_OUT_LIMIT);
+  balancePid.SetSampleTime(5);
+
+  calibrateIMU();
+  lastUs = micros();
+
+  Serial.println("Perintah Serial: kp <v> | ki <v> | kd <v> | off <v> | fboost <v> | slack <v> | cal | stop | start | show");
 }
 
-double compensate_slack(double yOutput, double Output, bool isMotorA) {
-  if (isMotorA) {
-    Output = (Output >= 0) ? (Output + MOTORSLACK_A - yOutput) : (Output - MOTORSLACK_A - yOutput);
-  } else {
-    Output = (Output >= 0) ? (Output + MOTORSLACK_B + yOutput) : (Output - MOTORSLACK_B + yOutput);
+void loop() {
+  handleSerial();
+
+  if (!imuReady) {
+    motorspeed(0, 0);
+    return;
   }
-  return constrain(Output, BALANCE_PID_MIN, BALANCE_PID_MAX);
+
+  unsigned long now = micros();
+  if (now - lastUs < LOOP_US) return;
+  float dt = (now - lastUs) / 1000000.0f;
+  lastUs = now;
+  if (dt <= 0.0f || dt > 0.05f) dt = 0.005f;
+
+  readIMU();
+
+  float accDeg = accelAngle();
+  float tiltRate = GYRO_TILT_SIGN * ((float)raw[3 + GYRO_TILT_IDX] - gyroBias[GYRO_TILT_IDX]) / GYRO_LSB;
+
+  if (firstSample) {
+    angle = accDeg;
+    firstSample = false;
+  } else {
+    angle = COMP_ALPHA * (angle + tiltRate * dt) + (1.0f - COMP_ALPHA) * accDeg;
+  }
+
+  tiltDeg = angle - (float)angleOffset;
+  pidInput = INPUT_SIGN * (double)tiltDeg;
+
+  if (!runEnabled || fabsf(tiltDeg) > FALL_ANGLE) {
+    if (!fallen) {
+      balancePid.SetMode(MANUAL);
+      fallen = true;
+    }
+    pidOutput = 0.0;
+    motorSpeedA = 0;
+    motorSpeedB = 0;
+    motorspeed(0, 0);
+    digitalWrite(PIN_LED, LOW);
+  } else {
+    if (fallen) {
+      balancePid.SetMode(AUTOMATIC);
+      fallen = false;
+    }
+    balancePid.Compute();
+    double boostedOut = applyForwardBoost(pidInput, pidOutput);
+    motorSpeedA = applySlack(boostedOut, MOTORSLACK_A);
+    motorSpeedB = applySlack(boostedOut, MOTORSLACK_B);
+    motorspeed(motorSpeedA, motorSpeedB);
+    digitalWrite(PIN_LED, HIGH);
+  }
+
+#ifdef DEBUGGING
+  static unsigned long lastPrint = 0;
+  if (millis() - lastPrint >= 50) {
+    lastPrint = millis();
+    Serial.print("Tilt:"); Serial.print(tiltDeg, 2);
+    Serial.print("\tIn:"); Serial.print(pidInput, 2);
+    Serial.print("\tOut:"); Serial.print(pidOutput, 1);
+    Serial.print("\tMA:"); Serial.print(motorSpeedA);
+    Serial.print("\tMB:"); Serial.println(motorSpeedB);
+  }
+#endif
+}
+
+void readIMU() {
+  mpu.getMotion6(&raw[0], &raw[1], &raw[2], &raw[3], &raw[4], &raw[5]);
+}
+
+float accelAngle() {
+  float up  = ACC_UP_SIGN  * (float)raw[ACC_UP_IDX];
+  float fwd = ACC_FWD_SIGN * (float)raw[ACC_FWD_IDX];
+  return atan2f(fwd, up) * 180.0f / PI;
+}
+
+void calibrateIMU() {
+  motorspeed(0, 0);
+  balancePid.SetMode(MANUAL);
+  fallen = true;
+
+  Serial.println("Pegang robot TEGAK di titik seimbang & DIAM selama kalibrasi...");
+  delay(2500);
+
+  const int N = 500;
+  long sum[3] = {0, 0, 0};
+  for (int i = 0; i < N; i++) {
+    readIMU();
+    sum[0] += raw[3];
+    sum[1] += raw[4];
+    sum[2] += raw[5];
+    delay(2);
+  }
+  for (int i = 0; i < 3; i++) {
+    gyroBias[i] = (float)sum[i] / N;
+  }
+
+  float accSum = 0.0f;
+  const int M = 300;
+  for (int i = 0; i < M; i++) {
+    readIMU();
+    accSum += accelAngle();
+    delay(2);
+  }
+  angleOffset = (double)(accSum / M);
+  angle = (float)angleOffset;
+  firstSample = false;
+
+  balancePid.SetMode(AUTOMATIC);
+  fallen = false;
+
+  Serial.print("Kalibrasi selesai. Bias gyro: ");
+  Serial.print(gyroBias[GYRO_TILT_IDX], 2);
+  Serial.print(" | angleOffset: ");
+  Serial.println(angleOffset, 2);
+}
+
+// Menambah tenaga saat robot condong ke arah depan
+double applyForwardBoost(double inVal, double outVal) {
+  bool fallingForward = (FWD_DIR_SIGN * inVal) > 0.0;
+  if (!fallingForward || FWD_BOOST_GAIN <= 1.0) return outVal;
+
+  double boosted = outVal * FWD_BOOST_GAIN;
+  if (boosted > PID_OUT_LIMIT) boosted = PID_OUT_LIMIT;
+  if (boosted < -PID_OUT_LIMIT) boosted = -PID_OUT_LIMIT;
+  return boosted;
+}
+
+int applySlack(double cmd, float slack) {
+  if (fabs(cmd) < (double)SLACK_DEADBAND) return 0;
+  double val = (cmd > 0.0) ? (cmd + (double)slack) : (cmd - (double)slack);
+  if (val > (double)PWM_MAX_OUT) val = (double)PWM_MAX_OUT;
+  if (val < -(double)PWM_MAX_OUT) val = -(double)PWM_MAX_OUT;
+  return (int)val;
 }
 
 void motorspeed(int speedA, int speedB) {
-  // Motor A (Kiri)
   if (speedA > 0) {
     digitalWrite(MOTOR_A_IN1, HIGH);
     digitalWrite(MOTOR_A_IN2, LOW);
@@ -248,7 +266,6 @@ void motorspeed(int speedA, int speedB) {
   }
   analogWrite(MOTOR_A_PWM, abs(speedA));
 
-  // Motor B (Kanan)
   if (speedB > 0) {
     digitalWrite(MOTOR_B_IN3, HIGH);
     digitalWrite(MOTOR_B_IN4, LOW);
@@ -260,4 +277,66 @@ void motorspeed(int speedA, int speedB) {
     digitalWrite(MOTOR_B_IN4, LOW);
   }
   analogWrite(MOTOR_B_PWM, abs(speedB));
+}
+
+void handleSerial() {
+  static String line;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      line.trim();
+      if (line.length() > 0) {
+        int sp = line.indexOf(' ');
+        String cmd = (sp > 0) ? line.substring(0, sp) : line;
+        String valStr = (sp > 0) ? line.substring(sp + 1) : "";
+        double v = valStr.toFloat();
+
+        if (cmd == "kp" && sp > 0) {
+          BALANCE_KP = v;
+          balancePid.SetTunings(BALANCE_KP, BALANCE_KI, BALANCE_KD);
+          Serial.print("KP = "); Serial.println(BALANCE_KP);
+        } else if (cmd == "ki" && sp > 0) {
+          BALANCE_KI = v;
+          balancePid.SetTunings(BALANCE_KP, BALANCE_KI, BALANCE_KD);
+          Serial.print("KI = "); Serial.println(BALANCE_KI);
+        } else if (cmd == "kd" && sp > 0) {
+          BALANCE_KD = v;
+          balancePid.SetTunings(BALANCE_KP, BALANCE_KI, BALANCE_KD);
+          Serial.print("KD = "); Serial.println(BALANCE_KD);
+        } else if (cmd == "off" && sp > 0) {
+          angleOffset = v;
+          angle = (float)angleOffset;
+          Serial.print("angleOffset = "); Serial.println(angleOffset);
+        } else if (cmd == "fboost" && sp > 0) {
+          FWD_BOOST_GAIN = (v < 1.0) ? 1.0 : v;
+          Serial.print("FWD_BOOST_GAIN = "); Serial.println(FWD_BOOST_GAIN);
+        } else if (cmd == "slack" && sp > 0) {
+          MOTORSLACK_A = (float)v;
+          MOTORSLACK_B = (float)v;
+          Serial.print("MOTORSLACK = "); Serial.println(v);
+        } else if (cmd == "cal") {
+          calibrateIMU();
+        } else if (cmd == "stop") {
+          runEnabled = false;
+          motorspeed(0, 0);
+          Serial.println("STOP");
+        } else if (cmd == "start") {
+          runEnabled = true;
+          firstSample = true;
+          Serial.println("START");
+        } else if (cmd == "show") {
+          Serial.print("KP:"); Serial.print(BALANCE_KP);
+          Serial.print(" KI:"); Serial.print(BALANCE_KI);
+          Serial.print(" KD:"); Serial.print(BALANCE_KD);
+          Serial.print(" FBOOST:"); Serial.print(FWD_BOOST_GAIN, 2);
+          Serial.print(" OFF:"); Serial.print(angleOffset, 2);
+          Serial.print(" SA:"); Serial.print(MOTORSLACK_A, 1);
+          Serial.print(" SB:"); Serial.println(MOTORSLACK_B, 1);
+        }
+      }
+      line = "";
+    } else if (line.length() < 64) {
+      line += c;
+    }
+  }
 }
