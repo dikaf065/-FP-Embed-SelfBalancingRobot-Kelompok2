@@ -66,25 +66,7 @@ Simpangan sudut aktual terhadap referensi (`tiltDeg = angle - angleOffset`) diko
 
 ### 4.1 Blok Diagram Sistem
 
-```mermaid
-flowchart LR
-    SP["Setpoint (0.0°)"] --> ERR["Hitung Error & pidInput = -tiltDeg"]
-    FB["tiltDeg = angle - angleOffset"] --> ERR
-    ERR --> PID["PID Balance (Kp=24.0, Ki=10.0, Kd=1.1)"]
-    PID --> FBOOST["Forward Boost (x1.30 saat condong depan)"]
-    FBOOST --> SLACK["Deadzone Compensation (Slack=45, Deadband=1.5)"]
-    SLACK --> CUTOFF{"Safety Cutoff (|tiltDeg| > 42.0°)"}
-    CUTOFF -- "Aman (LED ON)" --> DRV["Driver L298N & Motor DC Kiri/Kanan"]
-    CUTOFF -- "Jatuh / Stop (LED OFF)" --> ZERO["PWM = 0 & PID Mode MANUAL"]
-    DRV --> PLANT["Dinamika Sasis Inverted Pendulum"]
-    PLANT --> IMU["Sensor IMU (Accel Y/Z + Gyro X, DLPF 42 Hz, I2C 400 kHz)"]
-    IMU --> FILTER["Complementary Filter (α=0.97) & Offset Kalibrasi"]
-    FILTER --> FB
-    UART["Serial UART 115200 bps (Live Tuning & Telemetri)"] -.-> PID
-    UART -.-> FBOOST
-    UART -.-> SLACK
-```
-
+![Diagram Blok Sistem](assets/Blok%20Diagram.png)  
 *Gambar 4.1 Diagram Blok Aliran Sinyal dan Kendali Loop Tertutup*
 
 ### 4.2 Skematik Rangkaian dan Manajemen Daya
@@ -134,9 +116,9 @@ $$\text{angle} = 0.97 \times (\text{angle} + \text{tiltRate} \times dt) + 0.03 \
 
 Selanjutnya dihitung simpangan kemiringan aktual terhadap titik tegak hasil kalibrasi serta masukan kontroler PID:
 
-$$\text{tiltDeg} = \text{angle} - \text{angleOffset}, \qquad \text{pidInput} = \text{INPUT\_SIGN} \times \text{tiltDeg}$$
+$$\text{tiltDeg} = \text{angle} - \text{angleOffset}, \qquad \text{pidInput} = s \times \text{tiltDeg}$$
 
-dengan `INPUT_SIGN = -1` agar arah dorongan roda selalu berlawanan arah jatuh untuk menegakkan sasis kembali.
+dengan faktor arah $s = -1$ (`INPUT_SIGN = -1`) agar arah dorongan roda selalu berlawanan arah jatuh untuk menegakkan sasis kembali.
 
 ### 5.2 Sistem Kontrol Keseimbangan, Forward Boost, dan Kompensasi Deadzone
 
