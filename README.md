@@ -11,7 +11,7 @@
 
 * **Judul Proyek:** Self-Balancing Robot
 * **Kelompok:** 02
-* **Repositori GitHub:** [https://github.com/dikaf065/-FP-Embed-SelfBalancingRobot-Kelompok2.git]
+* **Repositori GitHub:** [https://github.com/dikaf065/-FP-Embed-SelfBalancingRobot-Kelompok2.git](https://github.com/dikaf065/-FP-Embed-SelfBalancingRobot-Kelompok2.git)
 * **Anggota Kelompok:**
   1. Andika Fathurrahman Achiral (5024221065)
   2. Sultan Syarief Usman (5024231006)
@@ -194,7 +194,7 @@ Pengujian dilakukan di lintasan laboratorium dengan jarak total 6 meter yang men
 
 ---
 
-## 8. Kesimpulan dan Video Demonstrasi
+## 8. Kesimpulan dan Tautan Repositori
 
 ### 8.1 Kesimpulan
 
@@ -203,8 +203,7 @@ Pengujian dilakukan di lintasan laboratorium dengan jarak total 6 meter yang men
 * Penalaan kendali PID (`Kp = 24.0`, `Ki = 10.0`, `Kd = 1.1`) yang dipadukan dengan *Forward Boost* (`1.30×`), kompensasi *deadzone* motor (`MOTORSLACK = 45.0`, `SLACK_DEADBAND = 1.5`), fitur *safety cutoff* `42.0°` beserta *anti-windup*, serta antarmuka *live tuning* Serial UART `115200 bps` menghasilkan respons keseimbangan robot yang stabil dan mudah ditala.
 * Materi praktikum Modul 1 hingga Modul 5 (GPIO, PWM, komunikasi I2C/UART, pewaktuan periodik, serta *digital filtering* & PID) telah berhasil diintegrasikan ke dalam sistem tertanam berbasis ESP32.
 
-### 8.2 Tautan Video Demonstrasi dan Repositori
+### 8.2 Tautan Repositori dan Pengumpulan
 
-* **Link Video Demonstrasi:** `[Isi Tautan Video Demo Uji Coba Robot]`
 * **Link Repositori GitHub:** [https://github.com/dikaf065/-FP-Embed-SelfBalancingRobot-Kelompok2.git](https://github.com/dikaf065/-FP-Embed-SelfBalancingRobot-Kelompok2.git)
 * **Link Pengumpulan:** [https://its.id/m/PengumpulanLaporanFPEmbed](https://its.id/m/PengumpulanLaporanFPEmbed)

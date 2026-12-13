@@ -73,8 +73,8 @@ Karena file di dalam `test/` berupa program Arduino standalone (`setup()` dan `l
 | `help` | Tampilkan daftar perintah. |
 
 **Pemetaan ke `src/main.cpp`:**
-- `angleOffset` dari laporan kalibrasi → konstanta/perintah `off <nilai>` (`angleOffset`).
-- `ACC_UP_IDX`, `ACC_UP_SIGN`, `ACC_FWD_IDX`, `ACC_FWD_SIGN`, `GYRO_TILT_IDX`, `GYRO_TILT_SIGN` → pastikan tanda sudut sesuai arah jatuh fisik robot.
+- `angleOffset` dari laporan kalibrasi digunakan sebagai referensi konstanta atau perintah `off <nilai>` (`angleOffset`).
+- `ACC_UP_IDX`, `ACC_UP_SIGN`, `ACC_FWD_IDX`, `ACC_FWD_SIGN`, `GYRO_TILT_IDX`, dan `GYRO_TILT_SIGN` dipastikan tanda sudutnya sesuai arah jatuh fisik robot.
 - LED onboard (`GPIO 2`) akan menyala ketika `|TiltDeg| <= 2.0°`.
 
 ### 2. `test_motor_pwm.cpp`
@@ -83,8 +83,8 @@ Karena file di dalam `test/` berupa program Arduino standalone (`setup()` dan `l
 
 | Perintah | Fungsi |
 | :--- | :--- |
-| `auto` | Jalankan urutan otomatis: Motor A maju/mundur, Motor B maju/mundur, kedua motor maju/mundur, dan *ramp* PWM `0 → 255 → 0`. |
-| `dz` | Uji *deadzone* bertahap (`PWM 0 → 120`, naik `+5` tiap `600 ms`) untuk kedua motor bersamaan. |
+| `auto` | Jalankan urutan otomatis: Motor A maju/mundur, Motor B maju/mundur, kedua motor maju/mundur, dan *ramp* PWM `0` sampai `255` lalu kembali ke `0`. |
+| `dz` | Uji *deadzone* bertahap (`PWM 0` sampai `120`, naik `+5` tiap `600 ms`) untuk kedua motor bersamaan. |
 | `dza` | Uji *deadzone* khusus Motor A (kiri). |
 | `dzb` | Uji *deadzone* khusus Motor B (kanan). |
 | `a <pwm>` | Kontrol manual Motor A (`-255` s/d `255`). |
@@ -94,6 +94,6 @@ Karena file di dalam `test/` berupa program Arduino standalone (`setup()` dan `l
 | `help` atau `h` | Tampilkan daftar perintah. |
 
 **Pemetaan ke `src/main.cpp`:**
-- Nilai PWM minimum saat roda kiri mulai berputar mulus dari uji `dza` → `MOTORSLACK_A` (referensi saat ini: `45.0f`).
-- Nilai PWM minimum saat roda kanan mulai berputar mulus dari uji `dzb` → `MOTORSLACK_B` (referensi saat ini: `45.0f`).
+- Nilai PWM minimum saat roda kiri mulai berputar mulus dari uji `dza` dimasukkan ke `MOTORSLACK_A` (referensi saat ini: `45.0f`).
+- Nilai PWM minimum saat roda kanan mulai berputar mulus dari uji `dzb` dimasukkan ke `MOTORSLACK_B` (referensi saat ini: `45.0f`).
 - Jika arah maju/mundur salah satu motor terbalik saat uji `auto`, tukar kabel output motor pada terminal L298N atau balik logika `IN1/IN2` (Motor A) / `IN3/IN4` (Motor B).
